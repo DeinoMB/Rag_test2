@@ -1,0 +1,13 @@
+streamlit
+tiktoken
+loguru
+pandas
+openpyxl
+langchain>=0.3,<0.4
+langchain-community>=0.3,<0.4
+langchain-core>=0.3,<0.4
+langserve[client]>=0.3,<0.4
+sentence-transformers
+faiss-cpu
+pypdf
+docx2txt
