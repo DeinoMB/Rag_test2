@@ -114,6 +114,15 @@ def get_session_history(session_ids: str) -> BaseChatMessageHistory:
     return st.session_state["store"][session_ids]
 
 
+FOLLOWUP_WORDS = ["위 답", "위의 답", "위에 답", "방금", "직전", "이전 답", "앞의 답", "앞에 답", "그 답",
+                  "그거", "다시 말", "번역", "영어로", "요약"]
+
+
+def is_followup(question):
+    """'위 답변을 영어로' 처럼 이전 대답을 가리키는 질문인지 확인"""
+    return any(word in question for word in FOLLOWUP_WORDS)
+
+
 def get_chain_with_memory(llm):
     prompt = ChatPromptTemplate.from_messages(
         [
@@ -121,7 +130,10 @@ def get_chain_with_memory(llm):
              "당신은 사용자의 개인 비서 AI 입니다. "
              "질문에 나오는 '나', '내', '우리'는 사용자 본인을 뜻합니다. "
              "아래 검색된 문맥(Context)을 사용하여 질문에 맞는 답변을 한국어로 30단어 이내로 하세요. "
-             "답을 모른다면 모른다고 답변하세요.\n\n"
+             "답을 모른다면 모른다고 답변하세요.\n"
+             "사용자가 '위 답변', '방금 대답', '그거'처럼 말하면 그것은 아래 [직전 답변] 하나만을 뜻합니다. "
+             "그때는 [직전 답변]만 처리하고 다른 내용은 절대 덧붙이지 마세요.\n\n"
+             "[직전 답변]\n{last_answer}\n\n"
              "Context:\n{context}"),
             MessagesPlaceholder(variable_name="history"),  # ← 이전 대화가 여기 들어감
             ("user", "{question}"),
@@ -184,11 +196,19 @@ def main():
             llm = RemoteRunnable(SERVER_URL, headers={"ngrok-skip-browser-warning": "true"})
             chat_container = st.empty()
 
+            # 0) 기억(History)에서 바로 직전 AI 답변 꺼내기
+            history = get_session_history("abc123")
+            last_answer = next((m.content for m in reversed(history.messages) if m.type == "ai"), "")
+
             # 1) 엑셀/문서에서 질문과 관련된 내용 찾기 (RAG)
+            #    "위 답변을 영어로" 처럼 이전 대답을 가리키는 질문이면 검색하지 않고 기억만 사용
             source_documents = []
-            if st.session_state.retriever is not None:
-                source_documents = st.session_state.retriever.invoke(user_input)
-            context = format_docs(source_documents) if source_documents else "(검색된 문서 없음)"
+            if is_followup(user_input) and last_answer:
+                context = "(이번 질문은 문서 검색 없이 [직전 답변]만 사용하세요)"
+            else:
+                if st.session_state.retriever is not None:
+                    source_documents = st.session_state.retriever.invoke(user_input)
+                context = format_docs(source_documents) if source_documents else "(검색된 문서 없음)"
 
             # 2) 기억이 붙은 체인으로 답변 스트리밍
             chain_with_memory = get_chain_with_memory(llm)
@@ -197,7 +217,7 @@ def main():
                 chunks = []
                 try:
                     for chunk in chain_with_memory.stream(
-                        {"question": user_input, "context": context},
+                        {"question": user_input, "context": context, "last_answer": last_answer or "(없음)"},
                         config={"configurable": {"session_id": "abc123"}},
                     ):
                         chunks.append(chunk)
@@ -222,6 +242,10 @@ def main():
                         st.markdown(doc.metadata["source"], help=doc.page_content)
 
         st.session_state.messages.append({"role": "assistant", "content": answer})
+        # 기억이 너무 길어지면 모델이 헷갈리므로 최근 5번의 대화(10개 메시지)만 남김
+        history = get_session_history("abc123")
+        history.messages = history.messages[-10:]
+
 
 
 if __name__ == "__main__":
